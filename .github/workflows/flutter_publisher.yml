@@ -1,0 +1,99 @@
+# Added by Flutter Publisher (flutter-publisher-workflow: 1).
+# Builds the Android app on GitHub when you click "Build online".
+# It only runs when started by hand, so it is safe to keep.
+name: Flutter Publisher build
+run-name: "Flutter Publisher: ${{ inputs.target }} ${{ inputs.build_name }}+${{ inputs.build_number }} [${{ inputs.run_key }}]"
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: apk or appbundle
+        required: true
+        default: appbundle
+      path:
+        description: Flutter app folder inside the repo
+        required: true
+        default: "."
+      build_name:
+        required: true
+      build_number:
+        required: true
+      flutter_version:
+        description: Flutter version (empty = latest stable)
+        required: false
+        default: ""
+      run_key:
+        description: Lets Flutter Publisher find this run
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TARGET: ${{ inputs.target }}
+      BUILD_NAME: ${{ inputs.build_name }}
+      BUILD_NUMBER: ${{ inputs.build_number }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.path }}
+    steps:
+      - name: Get code
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          add-job-summary: never
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ inputs.flutter_version }}
+          cache: true
+
+      - name: Set up release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FLUTTER_PUBLISHER_KEYSTORE }}
+          KEY_PROPERTIES: ${{ secrets.FLUTTER_PUBLISHER_KEY_PROPERTIES }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEY_PROPERTIES" ]; then
+            echo "::warning::No signing secrets. The build is signed with the debug key."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          printf '%s\n' "$KEY_PROPERTIES" | tr -d '\r' | grep -v '^[[:space:]]*storeFile' > android/key.properties
+          echo "storeFile=$RUNNER_TEMP/upload.jks" >> android/key.properties
+
+      - name: Build
+        run: flutter build "$TARGET" --release --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
+
+      - name: Collect output
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          if [ "$TARGET" = apk ]; then
+            cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/out/"
+          else
+            cp build/app/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/out/"
+          fi
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
